@@ -11,9 +11,14 @@ Run:  python -X utf8 test_gui_smoke.py
 """
 
 import gc
+import os
+import sys
 import tkinter as tk
 import unittest
 from unittest import mock
+
+# Tests moved into tests/: make the repo root importable from here.
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 
 def _fake_query_with_columns(sql, params=None):

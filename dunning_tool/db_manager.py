@@ -425,6 +425,60 @@ class DatabaseManager:
             "AND ROWNUM = 1", {"inst": inst_id})
         return row[0] if row else None
 
+    def count_pending_debit_actions(self):
+        """Size of the debit_action backlog (STATE='A', SCHED_TIME <= SYSDATE).
+
+        NOTE: DebitActionDealJob does NOT drain this queue - it only
+        processes the accounts returned by DEBIT_DEAL_SEARCH_SQL
+        (TMP_DUNNING).  The backlog is produced by DebitActionJob and
+        is kept here purely as a diagnostic figure.
+        """
+        row = self.query_one(
+            "SELECT COUNT(*) FROM debit_action "
+            "WHERE STATE = 'A' AND SCHED_TIME <= SYSDATE")
+        return int(row[0]) if row and row[0] is not None else 0
+
+    def get_deal_job_fired_state(self):
+        """(TRIGGER_STATE, age_seconds) of the DebitActionDealJob trigger
+        currently in Quartz' fired-trigger table, or None.
+
+        EXECUTING for a long time = job alive but slow, or an orphan
+        left behind by a jobserver restart (StatefulJob then blocks
+        every later trigger until the restart cleans it up).
+        """
+        row = self.query_one(
+            "SELECT STATE, "
+            "ROUND((SYSDATE - (TO_DATE('1970-01-01','YYYY-MM-DD') + "
+            "FIRED_TIME/86400000)) * 86400) "
+            "FROM POLL_FIRED_TRIGGERS WHERE JOB_NAME = 'DebitActionDealJob'")
+        if not row or row[0] is None:
+            return None
+        return (row[0], int(row[1]) if row[1] is not None else -1)
+
+    def get_action_error(self, action_id):
+        """Non-empty ERROR_MSG of this action from debit_action_his, if any."""
+        row = self.query_one(
+            """SELECT DBMS_LOB.SUBSTR(ERROR_MSG, 2000, 1)
+              FROM (SELECT ERROR_MSG FROM debit_action_his
+                     WHERE DEBIT_ACTION_ID = :act AND ERROR_MSG IS NOT NULL
+                       AND DBMS_LOB.GETLENGTH(ERROR_MSG) > 0
+                     ORDER BY STATE_DATE DESC)
+             WHERE ROWNUM = 1""",
+            {"act": action_id})
+        return row[0] if row else None
+
+    def get_action_state(self, action_id):
+        """Current STATE of the pending debit_action row (A/S/F/E...).
+
+        Used by the EXEC_TIME poll to detect that DebitActionDealJob has
+        finished with this action (so waiting longer is pointless) even
+        when it did not stamp EXEC_TIME on the instance.
+        """
+        row = self.query_one(
+            "SELECT STATE FROM debit_action WHERE DEBIT_ACTION_ID = :act",
+            {"act": action_id})
+        return row[0] if row else None
+
     def get_action_his_state(self, action_id):
         """Optional check on DEBIT_ACTION_HIS.STATE for an executed action."""
         row = self.query_one(
@@ -433,15 +487,36 @@ class DatabaseManager:
         return row[0] if row else None
 
     def get_action_his_error(self, inst_id):
-        """Return the latest ERROR_MSG from debit_rule_action_inst_his."""
+        """Return the latest non-empty ERROR_MSG from debit_rule_action_inst_his.
+
+        Schema notes (verified against ALL_TAB_COLUMNS 2026-11-27):
+        * The instance key is DUNNING_INST_ID - this table has no INST_ID
+          column (ORA-00904); that name belongs to debit_acct_overdue_inst,
+          and both carry the same dunning instance id.
+        * ERROR_MSG is a CLOB and almost every "successful" row holds an
+          EMPTY_CLOB() (IS NOT NULL but GETLENGTH = 0), so a plain
+          "IS NOT NULL" filter returns empty strings. Only rows with a
+          length > 0 are real errors.
+        * DBMS_LOB.SUBSTR materialises the value inside the cursor's
+          lifetime - query_one closes the cursor before returning, and a
+          LOB locator read afterwards raises "LOB no longer valid".
+        The newest row wins (CREATE_DATE DESC, tie-break on the PK).
+        """
         row = self.query_one(
             """
-            SELECT ERROR_MSG FROM debit_rule_action_inst_his
-             WHERE INST_ID = :inst AND ERROR_MSG IS NOT NULL
-               AND ROWNUM = 1
+            SELECT DBMS_LOB.SUBSTR(ERROR_MSG, 2000, 1)
+              FROM (SELECT ERROR_MSG
+                      FROM debit_rule_action_inst_his
+                     WHERE DUNNING_INST_ID = :inst
+                       AND ERROR_MSG IS NOT NULL
+                       AND DBMS_LOB.GETLENGTH(ERROR_MSG) > 0
+                     ORDER BY CREATE_DATE DESC,
+                              DEBIT_RULE_ACTION_INST_ID DESC)
+             WHERE ROWNUM = 1
             """,
             {"inst": inst_id})
         return row[0] if row else None
+
 
     # ------------------------------------------------------------------
     # billing cycle restore (spec 7)

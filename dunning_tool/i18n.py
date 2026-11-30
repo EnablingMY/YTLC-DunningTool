@@ -281,6 +281,12 @@ TRANSLATIONS = {
         "正在触发 SKGBlacklistSyncJob（{date}）...",
     "SKGBlacklistSyncJob triggered for {date}.":
         "SKGBlacklistSyncJob 已触发（{date}）。",
+
+    # SKG trigger wire format: compact yyyyMMdd date (server-side
+    # triggerJob tokenizes params on '|' and '-', hyphens would truncate
+    # the date to its year).
+    "SKG trigger uses compact date {wire} (from {date}).":
+        "SKG 触发使用紧凑日期 {wire}（来自 {date}）。",
     "QRY_DATE must be YYYY-MM-DD (got '{value}').":
         "QRY_DATE 必须为 YYYY-MM-DD 格式（当前 '{value}'）。",
 
@@ -307,7 +313,40 @@ TRANSLATIONS = {
         "正在查询 {table}（ACCT_NBR: {acct}）...",
     "Querying actions for INST_ID {inst}...":
         "正在查询 INST_ID {inst} 的动作...",
+    "SSH not configured, falling back to HTTP API...":
+        "SSH 未配置，回退到 HTTP API...",
+    "SSH trigger failed ({error}), falling back to HTTP API...":
+        "SSH 触发失败（{error}），回退到 HTTP API...",
 
+
+    # --- EXEC_TIME polling (DebitActionDealJob is a slow Stateful job) ---
+    "Task command sent, waiting for result (max {max}s)...":
+        "任务指令已发送，等待校验结果（最长 {max} 秒）...",
+    "EXEC_TIME generated after {sec}s: {time}":
+        "EXEC_TIME 已在 {sec} 秒后生成: {time}",
+    "Action {action} reached STATE={state} without EXEC_TIME after {sec}s.":
+        "动作 {action} 在 {sec} 秒后状态变为 STATE={state}，但 EXEC_TIME 未写入。",
+    "EXEC_TIME is still NULL after {sec}s.":
+        "EXEC_TIME 在 {sec} 秒后仍为空。",
+    "Still waiting for DebitActionDealJob... ({sec}s / {max}s)":
+        "仍在等待 DebitActionDealJob... ({sec}s / {max}s)",
+    # --- EXEC_TIME timeout diagnosis ---
+    "WARNING: jobserver process not found on {host}.":
+        "警告: 在 {host} 上找不到 jobserver 进程。",
+    "WARNING: jobserver restarted only {sec}s ago - a trigger sent during boot may be accepted but never executed. Re-run the simulation now that it is up.":
+        "警告: jobserver 在 {sec} 秒前刚重启 - 启动期间发送的触发可能被受理但不会真正执行。请现在重新执行模拟。",
+    "DebitActionDealJob trigger is {state} in Quartz (fired {age}s ago).":
+        "Quartz 中 DebitActionDealJob 触发器状态为 {state}（{age} 秒前触发）。",
+    "Error recorded for action {action}: {msg}":
+        "动作 {action} 记录的错误: {msg}",
+    "(jobserver uptime check skipped: {error})":
+        "（jobserver 运行时间检查已跳过: {error}）",
+    "(Quartz trigger check skipped: {error})":
+        "（Quartz 触发器检查已跳过: {error}）",
+    "(action error check skipped: {error})":
+        "（动作错误检查已跳过: {error}）",
+    "If the jobserver was restarted, wait ~2 min after it is up before triggering, or raise general.action_wait in config.json.":
+        "如果 jobserver 刚重启过，请等它启动完成约 2 分钟后再触发；或在 config.json 中调大 general.action_wait。",
 }
 
 

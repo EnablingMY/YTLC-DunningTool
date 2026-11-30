@@ -5,8 +5,22 @@ dist/
 # ---- local backups (large zips) ----
 _backups/
 
+# ---- one-off debug probes / generated docs artifacts ----
+debug_probes/
+cn_conn_report_*.txt
+
+# ---- local-only private variant of the connectivity checker (real creds) ----
+tools/check_cn_conn_private.py
+tools/config_cn.json
+
+# ---- historical release zips (250MB+) ----
+archives/
+
 # ---- cptr workspace metadata / task logs ----
 .cptr/
+
+# ---- the bare repo itself lives inside the work tree; never track it ----
+YTLC_DunningSimulationTool.git/
 
 # ---- Office lock files ----
 ~$*

@@ -51,9 +51,33 @@ dunning_tool/
             imei_tab.py     #     TAB1 IMEI Blacklist / Whitelist
             ctos_tab.py     #     TAB2 CTOS Blacklist / Whitelist
 
-test_ui_refactor.py         # unit tests: IMEI validation, SQL builders, i18n
-test_ctos_tab.py            # unit tests: TAB2 service + ResultTable + smoke
-test_gui_smoke.py           # GUI smoke tests (mocked DB, real Tk)
+tests/                      # regression suite (run each file from the repo root)
+    test_ui_refactor.py     #   unit tests: IMEI validation, SQL builders, i18n
+    test_ctos_tab.py        #   unit tests: TAB2 service + ResultTable + smoke
+    test_gui_smoke.py       #   GUI smoke tests (mocked DB, real Tk)
+    test_instance_tab.py    #   unit tests: TAB4 service + tab smoke
+    test_skg_tab.py         #   unit tests: TAB3 SKG blacklist + sync job trigger
+    test_exec_time_wait.py  #   unit tests: engine EXEC_TIME wait loop
+    test_rule_cache.py      #   offline validation of RuleCache vs DEBIT_RULE*.csv
+
+DEBIT_RULE.csv / DEBIT_RULE_ACTION.csv   # rule table exports (test data source)
+
+tools/                      # standalone ops utilities
+    check_cn_conn.py/.bat   #   CN->MY three-channel connectivity self-check
+
+docs_gen/                   # document / backup generators (run with system python)
+    _make_user_manual.py    #   -> Dunning Tool User Manual Guide.docx (root)
+    _make_handover_docx.py  #   -> 交接文档/Dunning-交接文档-v1.0.docx
+    _make_backup.py         #   -> _backups/DunningTool_v4_*.zip
+
+reference/                  # read-only reference material (not imported by code)
+    dunning_simulator_pro.py        # legacy v3 single-file simulator
+    rules_config.json               # old static level map (superseded by RuleCache)
+    Dunning-交接文档-lastest.docx    # original handover docx (source of 交接文档/)
+    Dunning_refine.txt              # original requirements / refinement notes
+
+debug_probes/               # one-off diagnostic probes from past investigations
+archives/                   # historical release zips
 ```
 
 ## GUI architecture (v4.1)

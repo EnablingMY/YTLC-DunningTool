@@ -43,6 +43,12 @@ class DunningEngine:
         self.b_state_retries = int(g.get("b_state_retries", 3))
         self.b_state_interval = int(g.get("b_state_interval", 10))
         self.post_trigger_wait = int(g.get("post_trigger_wait", 10))
+        # DebitActionDealJob is a Stateful (non-concurrent) Quartz job that
+        # drains the whole pending debit_action queue (~500 rows/min); a
+        # backlog of 100k rows was observed 2026-11-27 after repeated
+        # jobserver restarts.  post_trigger_wait is now the POLL INTERVAL
+        # for the EXEC_TIME probe and action_wait its budget (600 s).
+        self.action_wait = int(g.get("action_wait", 600))
         self.restore_wait = int(g.get("restore_wait", 5))
         # settle pause between successive table updates / API triggers so the
         # jobserver and DB never see back-to-back writes (refinement: ~3-5 s)
@@ -470,6 +476,105 @@ class DunningEngine:
         self._sleep(self.settle_wait)
         self.api.trigger_debit_action_deal_job()
 
+    def _wait_for_exec_time(self, inst_id, action_id,
+                            timeout=None, interval=None):
+        """Poll debit_acct_overdue_rela_action.EXEC_TIME until the job
+        writes it or the budget runs out.
+
+        DebitActionDealJob is a Stateful Quartz job (one instance at a
+        time).  It only processes the accounts listed by
+        DEBIT_DEAL_SEARCH_SQL (TMP_DUNNING), but even for a single test
+        account the deal itself (SMS / e-mail / blacklist service calls)
+        takes tens of seconds, and a trigger issued while the jobserver
+        is still booting can be accepted by Quartz yet never reach the
+        business code.  A fixed 10 s post_trigger_wait therefore reported
+        a false failure ("EXEC_TIME is still NULL").  The trigger
+        acknowledgement (HTTP 200) only means Quartz scheduled the job -
+        not that it ran.
+
+        Returns the EXEC_TIME on success, None on timeout.  Logs progress
+        so the operator can see the job is still pending rather than
+        wondering whether the tool hung; on timeout the likely reason is
+        diagnosed (see _diagnose_exec_timeout).
+        """
+        t = self.tr
+        timeout = int(self.action_wait if timeout is None else timeout)
+        interval = int(self.post_trigger_wait if interval is None else interval)
+        interval = max(interval, 1)
+        # `_execute_action` already paused settle_wait BEFORE the trigger,
+        # so the wait budget starts at 0 here and the first probe happens
+        # after one interval.
+        waited = 0
+        self.log(t("Task command sent, waiting for result (max {max}s)...",
+                   max=timeout))
+        while True:
+            self._sleep(interval)
+            waited += interval
+            self.log(t("Still waiting for DebitActionDealJob... ({sec}s / {max}s)",
+                       sec=waited, max=timeout))
+            exec_time = self.db.get_exec_time(inst_id)
+            if exec_time is not None:
+                self.log(t("EXEC_TIME generated after {sec}s: {time}",
+                           sec=waited, time=exec_time))
+                return exec_time
+            state = self.db.get_action_state(action_id)
+            if state in ("S", "F", "E"):
+                # DebitActionDealJob finished with this action but did
+                # not stamp EXEC_TIME on the instance - stop waiting,
+                # the caller reports the history error.
+                self.log(t("Action {action} reached STATE={state} without EXEC_TIME "
+                           "after {sec}s.", action=action_id, state=state, sec=waited))
+                return None
+            if waited >= timeout:
+                self.log(t("EXEC_TIME is still NULL after {sec}s.", sec=waited))
+                self._diagnose_exec_timeout(action_id)
+                return None
+
+    def _diagnose_exec_timeout(self, action_id):
+        """Best-effort explanation printed after an EXEC_TIME timeout.
+
+        Checks, in order of likelihood on this environment:
+          1. jobserver restarted recently (a trigger issued during the
+             boot window is scheduled by Quartz but the business code
+             never runs - observed 2026-11-27 after disk-full restarts);
+          2. the DebitActionDealJob trigger is still EXECUTING in Quartz
+             (job alive, just slow) or stuck from a previous restart;
+          3. a business error was recorded for this action.
+        Every check is individually guarded - diagnostics must never
+        turn a reported timeout into a crash.
+        """
+        t = self.tr
+        try:
+            uptime = self.ssh.jobserver_uptime_seconds()
+            if uptime is None:
+                self.log(t("WARNING: jobserver process not found on {host}.",
+                           host=self.ssh._cfg.get("host")))
+            elif uptime < 300:
+                self.log(t("WARNING: jobserver restarted only {sec}s ago - a trigger "
+                           "sent during boot may be accepted but never executed. "
+                           "Re-run the simulation now that it is up.",
+                           sec=uptime))
+        except Exception as exc:  # noqa: BLE001 - diagnostics only
+            self.log(t("(jobserver uptime check skipped: {error})", error=exc))
+        try:
+            fired = self.db.get_deal_job_fired_state()
+            if fired:
+                state, age = fired
+                self.log(t("DebitActionDealJob trigger is {state} in Quartz "
+                           "(fired {age}s ago).", state=state, age=age))
+        except Exception as exc:  # noqa: BLE001
+            self.log(t("(Quartz trigger check skipped: {error})", error=exc))
+        try:
+            err = self.db.get_action_error(action_id)
+            if err:
+                self.log(t("Error recorded for action {action}: {msg}",
+                           action=action_id, msg=err))
+        except Exception as exc:  # noqa: BLE001
+            self.log(t("(action error check skipped: {error})", error=exc))
+        self.log(t("If the jobserver was restarted, wait ~2 min after it is up "
+                   "before triggering, or raise general.action_wait in config.json."))
+
+
     def _run_prerequisite_chain(self, inst_id, target_level):
         """Walk PARENT_RULE_ID chain and execute prerequisite actions (spec 6).
 
@@ -603,12 +708,9 @@ class DunningEngine:
 
             # -- execute ----------------------------------------------------
             self._execute_action(action_id, target_rule)
-            self.log(t("Task command sent, waiting for result..."))
-            self._sleep(self.post_trigger_wait)
+            exec_time = self._wait_for_exec_time(inst_id, action_id)
 
-            exec_time = self.db.get_exec_time(inst_id)
             if exec_time is not None:
-                self.log(t("EXEC_TIME generated: {time}", time=exec_time))
                 his_state = self.db.get_action_his_state(action_id)
                 if his_state is not None:
                     self.log(t("DEBIT_ACTION_HIS.STATE = {state} for action {action}",
@@ -617,7 +719,6 @@ class DunningEngine:
                 return {"ok": True, "inst_id": inst_id, "action_id": action_id,
                         "exec_time": exec_time}
 
-            self.log(t("EXEC_TIME is still NULL."))
             err = self.db.get_action_his_error(inst_id)
             if err:
                 self.log(t("Error message from history: {msg}", msg=err))

@@ -13,10 +13,15 @@ mid-test.
 
 import datetime
 import gc
+import os
+import sys
 import time
 import tkinter as tk
 import unittest
 from unittest import mock
+
+# Tests moved into tests/: make the repo root importable from here.
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 
 def _patch_modals(testcase):
@@ -164,6 +169,38 @@ class TestSKGLookupMocked(unittest.TestCase):
         svc, _ = self._svc([], [], api=None)
         with self.assertRaises(SKGLookupError):
             svc.trigger_sync_job("2026-01-15")
+
+    # -- wire format: compact yyyyMMdd date ----------------------------
+    # The server-side triggerJob controller tokenizes params on '|' AND
+    # '-', so the hyphenated date must never reach the wire (a hyphenated
+    # value truncates to QRY_DATE=<year> and drops the rest). Conversion
+    # happens in the transport layer, so the service keeps passing
+    # YYYY-MM-DD (see test_trigger_uses_api above).
+    def test_api_wire_uses_compact_date(self):
+        from dunning_tool.api_manager import APIManager
+        api = APIManager({"base_url": "http://10.26.128.43:7000",
+                          "timeout": 5, "retries": 1})
+        captured = {}
+        with mock.patch.object(api, "_post_with_retry",
+                               side_effect=lambda url, raw_target=None:
+                               captured.update(url=url,
+                                               raw_target=raw_target)):
+            api.trigger_skg_blacklist_sync_job("2026-01-15")
+        self.assertIn("params=QRY_DATE=20260115|REPROCESS=Y|SP_ID=101",
+                      captured["raw_target"])
+        self.assertNotIn("2026-01-15", captured["raw_target"])
+
+    def test_ssh_wire_uses_compact_date(self):
+        from dunning_tool.ssh_manager import SSHManager
+        ssh = SSHManager({"host": "h", "username": "u", "password": "p"})
+        captured = {}
+        with mock.patch.object(ssh, "run",
+                               side_effect=lambda cmd, timeout=None:
+                               captured.update(cmd=cmd) or ("success", "", 0)):
+            ssh.trigger_skg_blacklist_sync_job("2026-01-15")
+        self.assertIn("params=QRY_DATE=20260115|REPROCESS=Y|SP_ID=101",
+                      captured["cmd"])
+        self.assertNotIn("2026-01-15", captured["cmd"])
 
     # -- CLOB / LOB materialization -----------------------------------
     def test_materialize_rows_reads_and_closes_lobs(self):

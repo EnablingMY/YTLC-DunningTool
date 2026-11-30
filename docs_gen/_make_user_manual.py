@@ -9,6 +9,8 @@ Chapter structure mirrors: preprod tools/docs/USER_MANUAL_en.md
   5. Issue Feedback Process
   6. Safety Rules
 """
+import os
+
 from docx import Document
 from docx.shared import Pt, Cm, RGBColor
 from docx.enum.text import WD_ALIGN_PARAGRAPH
@@ -16,7 +18,8 @@ from docx.enum.table import WD_TABLE_ALIGNMENT
 from docx.oxml.ns import qn
 from docx.oxml import OxmlElement
 
-OUT = "Dunning Tool User Manual Guide.docx"
+OUT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                   "Dunning Tool User Manual Guide.docx")
 ACCENT = RGBColor(0x1F, 0x4E, 0x79)   # dark blue
 GRAY_FILL = "F2F2F2"
 NOTE_FILL = "FFF2CC"                   # light amber

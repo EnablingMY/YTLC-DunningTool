@@ -10,9 +10,12 @@ Simulates the DB rows from DEBIT_RULE.csv / DEBIT_RULE_ACTION.csv and checks:
 """
 
 import csv
+import os
 import sys
 
-sys.path.insert(0, ".")
+# Repo root (this file lives in <root>/tests); CSV exports stay at the root.
+_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, _ROOT)
 
 from dunning_tool.rule_cache import RuleCache, parse_offset_days  # noqa: E402
 
@@ -22,7 +25,7 @@ class FakeDB:
 
     def load_rule_rows(self):
         rows = []
-        with open("DEBIT_RULE.csv", newline="", encoding="utf-8") as fh:
+        with open(os.path.join(_ROOT, "DEBIT_RULE.csv"), newline="", encoding="utf-8") as fh:
             for r in csv.DictReader(fh):
                 rows.append((
                     int(r["DEBIT_RULE_ID"]),
@@ -37,7 +40,7 @@ class FakeDB:
 
     def load_rule_action_rows(self):
         rows = []
-        with open("DEBIT_RULE_ACTION.csv", newline="", encoding="utf-8") as fh:
+        with open(os.path.join(_ROOT, "DEBIT_RULE_ACTION.csv"), newline="", encoding="utf-8") as fh:
             for r in csv.DictReader(fh):
                 rows.append((
                     int(r["DEBIT_RULE_ID"]),

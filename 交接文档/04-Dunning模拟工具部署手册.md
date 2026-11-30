@@ -25,11 +25,22 @@ dunning_tool/
     rule_cache.py           # RuleCache：DEBIT_RULE/DEBIT_RULE_ACTION 动态等级映射
     config_loader.py        # ConfigLoader：config.json 定位/生成默认模板
     i18n.py                 # EN/ZH 翻译字典
-dunning_simulator_pro.py    # 旧版单文件模拟器（v3 及之前，已被 v4 模块化版本取代，留作参考）
-test_rule_cache.py          # RuleCache 离线单元测试（用 DEBIT_RULE*.csv 模拟 DB 行）
-DEBIT_RULE.csv              # DEBIT_RULE 表导出（测试数据源）
-DEBIT_RULE_ACTION.csv       # DEBIT_RULE_ACTION 表导出
-rules_config.json           # 旧版静态规则映射（v4 改为 DB 动态加载后不再使用，保留参考）
+reference/                   # 参考材料目录（代码不引用）
+    dunning_simulator_pro.py    # 旧版单文件模拟器（v3 及之前，已被 v4 模块化版本取代，留作参考）
+    rules_config.json           # 旧版静态规则映射（v4 改为 DB 动态加载后不再使用，保留参考）
+    Dunning-交接文档-lastest.docx  # 原始交接 docx（交接文档/ 的来源）
+    Dunning_refine.txt          # 最初的需求/优化说明
+tests/                       # 回归测试目录（在项目根运行）
+    test_rule_cache.py          # RuleCache 离线单元测试（用 DEBIT_RULE*.csv 模拟 DB 行）
+    test_ui_refactor.py / test_ctos_tab.py / test_gui_smoke.py
+    test_instance_tab.py / test_skg_tab.py / test_exec_time_wait.py
+tools/                       # 独立运维工具
+    check_cn_conn.py / .bat     # 大陆->马来三通道连通性自检
+docs_gen/                    # 文档/备份生成器（用系统 python 运行）
+debug_probes/                # 历史排障探针（一次性脚本，可整体删除）
+archives/                    # 历史发布 zip
+DEBIT_RULE.csv               # DEBIT_RULE 表导出（测试数据源，根目录）
+DEBIT_RULE_ACTION.csv        # DEBIT_RULE_ACTION 表导出（根目录）
 ```
 
 ---

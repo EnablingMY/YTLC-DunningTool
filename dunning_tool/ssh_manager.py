@@ -95,11 +95,53 @@ class SSHManager:
         return out, err, exit_status
 
     # ------------------------------------------------------------------
+    def trigger_skg_blacklist_sync_job(self, qry_date):
+        """Fire SKGBlacklistSyncJob via curl ON the app server.
+
+        Running curl locally keeps the request byte-identical to the
+        requirement doc. NOTE: this does NOT by itself protect the
+        date - the server-side triggerJob controller tokenizes the
+        params value on '|' AND '-', so even the on-host curl must use
+        the compact yyyyMMdd form (verified end-to-end 2026-10-22;
+        hyphenated dates truncate to QRY_DATE=<year> and only the
+        first fragment survives). The date is compacted here.
+        """
+        base = "http://127.0.0.1:7000"
+        url = ("%s/jobservermgr/api/triggerJob?jobName=SKGBlacklistSyncJob"
+               "&jobGroup=_jobserver_&params=QRY_DATE=%s|REPROCESS=Y|SP_ID=101"
+               % (base, qry_date.replace("-", "")))
+        cmd = "curl -sS -X POST '%s'" % url
+        out, err, code = self.run(cmd, timeout=30)
+        text = (out or "") + (err or "")
+        if code != 0 or "success" not in text.lower():
+            raise SSHError(self._tr(
+                "SKG trigger via SSH failed (exit {code}): {out}",
+                code=code, out=text[:300]))
+        self._t("SKG trigger response: {out}", out=text[:200])
+        return text.strip()
+
     def _is_running(self):
         out, _, _ = self.run(
             "ps -ef | grep -w '%s' | grep -v grep" % self.PROC_PATTERN,
             timeout=10)
         return bool(out.strip())
+
+    def jobserver_uptime_seconds(self):
+        """Seconds since the jobserver process started, or None if down.
+
+        `ps -o etimes=` prints the elapsed time in seconds (procps on
+        the RHEL/OEL hosts this tool targets).  Used after an EXEC_TIME
+        timeout: a trigger sent inside the boot window of a freshly
+        restarted jobserver is scheduled by Quartz but the business
+        code never runs (observed 2026-11-27).
+        """
+        out, _, code = self.run(
+            "ps -eo etimes,args | grep -w '%s' | grep -v grep "
+            "| awk '{print $1; exit}'" % self.PROC_PATTERN, timeout=10)
+        try:
+            return int(out.strip()) if code == 0 and out.strip() else None
+        except ValueError:
+            return None
 
     def restart_jobserver(self):
         """Stop then start the jobserver; raise SSHError on failure."""

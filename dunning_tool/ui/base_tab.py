@@ -35,6 +35,9 @@ class AppContext:
         self.skg = SKGLookupService(self.db, APIManager(config["api"]))
         # TAB4: dunning overdue-instance lookup + action drill-down.
         self.inst = InstanceLookupService(self.db)
+        # ssh config kept for services that must run commands on the
+        # app server (SKG curl trigger).
+        self.ssh_config = config.get("ssh", {})
 
     @staticmethod
     def make_bridge(root):
@@ -51,6 +54,10 @@ class AppContext:
             self.db, APIManager(self.config["api"], log=log, tr=tr),
             log=log, tr=tr)
         self.inst = InstanceLookupService(self.db, log=log, tr=tr)
+        from ..ssh_manager import SSHManager
+        self.ssh = SSHManager(self.config["ssh"], log=log, tr=tr)
+        self.skg.ssh = self.ssh
+        self.skg.db._app_ssh_config = self.config.get("ssh", {})
         return self.engine
 
 

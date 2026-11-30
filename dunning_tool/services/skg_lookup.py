@@ -15,6 +15,11 @@ Query rules (as specified):
       no pair-both-must-hit requirement);
     * SKG job trigger: built on APIManager.trigger_skg_blacklist_sync_job
       (QRY_DATE=YYYY-MM-DD|REPROCESS=Y|SP_ID=101, group=_jobserver_).
+      The wire format uses the COMPACT date (yyyyMMdd): the server-side
+      triggerJob controller tokenizes params on '|' AND '-' so a
+      hyphenated date truncates to its year; conversion happens in the
+      transport layer (api_manager / ssh_manager), the GUI keeps
+      showing and validating YYYY-MM-DD.
 
     * EXT_ATTR is a CLOB: oracledb thin mode returns LOB locators, so
       result rows are post-processed to read + close the locators. This
@@ -42,11 +47,21 @@ class SKGLookupService:
     IMEI_ROWS = 20
 
     def __init__(self, db: DatabaseManager, api: APIManager = None,
-                 log=None, tr=None):
+                 log=None, tr=None, ssh=None):
         self.db = db
         self.api = api
         self.log = log or (lambda msg: None)
         self.tr = tr or (lambda text, **kw: text)
+        self._ssh = ssh
+
+    def db_ssh(self):
+        """Lazily create the SSH manager from the app config, if any."""
+        if self._ssh is None:
+            cfg = getattr(self.db, "_app_ssh_config", None)
+            if cfg:
+                from ..ssh_manager import SSHManager
+                self._ssh = SSHManager(cfg, log=self.log, tr=self.tr)
+        return self._ssh
 
     # ------------------------------------------------------------------
     # SQL builders (kept explicit so they can be reviewed against spec)
@@ -111,17 +126,48 @@ class SKGLookupService:
     # ------------------------------------------------------------------
     # job trigger
     # ------------------------------------------------------------------
-    def trigger_sync_job(self, qry_date=None):
+    def trigger_sync_job(self, qry_date=None, via="ssh"):
         """Fire SKGBlacklistSyncJob for the given date (default: today).
 
-        Returns the requests.Response from APIManager (or a mock in tests).
+        via="ssh"   - run the spec curl ON the app server (default;
+                      byte-identical to the requirement doc; still uses
+                      the compact yyyyMMdd wire date - see ssh_manager).
+        via="http"  - direct HTTP API call (kept as fallback; the
+                      compact date protects it against the server-side
+                      '-' tokenization).
+        Returns a response-like object with .status_code / .text.
         """
         if self.api is None:
             raise SKGLookupError("APIManager not configured.")
         date_str = self._validate_date(qry_date)
         self.log(self.tr("Triggering SKGBlacklistSyncJob for {date}...",
                          date=date_str))
+        if via == "ssh":
+            return self.trigger_sync_job_via_ssh(date_str)
         return self.api.trigger_skg_blacklist_sync_job(date_str)
+
+    def trigger_sync_job_via_ssh(self, date_str):
+        """SSH route; falls back to HTTP when SSH is not configured."""
+        ssh = self.db_ssh()
+        if ssh is None:
+            self.log(self.tr(
+                "SSH not configured, falling back to HTTP API..."))
+            return self.api.trigger_skg_blacklist_sync_job(date_str)
+        try:
+            text = ssh.trigger_skg_blacklist_sync_job(date_str)
+        except Exception as exc:
+            self.log(self.tr(
+                "SSH trigger failed ({error}), falling back to HTTP API...",
+                error=exc))
+            return self.api.trigger_skg_blacklist_sync_job(date_str)
+
+        class _Resp:
+            status_code, text = 200, text
+
+            def raise_for_status(self):
+                pass
+
+        return _Resp()
 
     # ------------------------------------------------------------------
     # validation helpers

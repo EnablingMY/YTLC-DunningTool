@@ -6,9 +6,13 @@ No database / no display required.
 """
 
 import importlib
+import os
 import sys
 import unittest
 from unittest import mock
+
+# Tests moved into tests/: make the repo root importable from here.
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 
 # ----------------------------------------------------------------------

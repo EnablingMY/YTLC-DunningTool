@@ -116,8 +116,7 @@ worker 线程**绝不**直接调用 Tk（mainloop 未跑时会抛
 
 - **数据驱动列宽**：按表头 + 抽样单元格内容计算每列宽度
   （`MIN_W=70` / `MAX_W=320`），`stretch=False`，列宽固定不再互相挤压；
-- **超长单元格截断显示**（>40 字符加 `…`），**双击行（或回车）弹出行
-  详情窗口**，完整内容可复制（COMMENTS 里的超长错误文本不再丢内容）；
+- **超长单元格截断显示**（>40 字符加 `…`），**双击行（或回车）弹出详情窗口**，完整内容可复制（COMMENTS 里的超长错误文本不再丢内容）；
 - **横向滚动**：底部水平滚动条常驻，支持 Shift+滚轮、滚轮侧键
   （Button-6/7）、Ctrl+滚轮横向平移；新结果加载后自动回到最左上角；
 - **点击表头排序**：同一列反复点击在升/降序之间切换（数字/字符串混合
@@ -172,6 +171,23 @@ cd /job/cvbsjob/r13 && ./bosstool start jobserver  (retries 次, 每次后 ps -e
 
 `POST {base_url}/jobservermgr/api/triggerJob?jobName=<name>&jobGroup=Collection&params=<params>`，transport 错误按 `retries` 重试（间隔 2s），HTTP 非 2xx 抛错。
 
+### 2.5 SKG 触发线格式（v4.4 重要变更，2026-10-22 定案）
+
+**症状**：TAB3 触发 SKGBlacklistSyncJob 时输入 `QRY_DATE=yyyy-mm-dd`，服务端实际只收到 `QRY_DATE=<yyyy>`，`REPROCESS=Y|SP_ID=101` 全部丢失。
+
+**根因（服务端，有实锤）**：`CliTriggerController.triggerJob` 对 `params` 查询值按 **`|` 和 `-` 两个字符做 StringTokenizer 式切分**，且对 `_jobserver_` 组的 StatefulJob **只有第一个片段存活**，还会被持久化写回 `CC.POLL_JOB_DETAILS.JOB_DATA`（粘性污染：坏定义会一直生效，直到被下一次触发覆盖）。证据链：
+- `JOB_DATA` blob 中持久化参数只有 `["QRY_DATE=2026"]`（15 位长度的 ASCII 串，逐字节解码可读）；
+- 带连字符触发 → 业务类 `perform:162` 抛异常（年份串解析失败）；无连字符触发 → 正常执行到"no pending record found"；
+- 应用服务器日志 `logs/jobserver/jobserverBusiServices.log` 的 `TaskRunner run performWithParam` 行可直接看到任务收到的最终参数。
+
+**修复**：线格式一律用**紧凑日期 `yyyyMMdd`**。转换放在传输层出口（`api_manager.trigger_skg_blacklist_sync_job` / `ssh_manager.trigger_skg_blacklist_sync_job` 内 `qry_date.replace("-", "")`），UI/服务层仍接受并显示 `YYYY-MM-DD`，用户无感。
+
+**SSH curl 不是解药**：在应用服务器本地执行 spec curl 走的还是同一个 HTTP 端点，`-` 照样被切——只有紧凑日期形态才有效。SSH 通道保留的价值是绕开跨网段直连限制。
+
+**端到端验证法（2026-10-22 实操）**：向 `cc.SPECIAL_GROUP_SYNC` 插一条 `SCAN_STATE='B'`、`CREATED_DATE=目标日` 的测试行 → 触发 → 轮询该行 `SCAN_DATE/NOTIFY_DATE` 是否刷新。注意**业务类会重写 COMMENTS**（"SKG notification failed: ..." 之类），事后清理必须按 SPECIAL_GROUP_SYNC_ID 定位，不能按插入时的标记查。
+
+**排查口诀**：先读 `CC.POLL_JOB_DETAILS.JOB_DATA`（当前粘性定义）→ SSH grep `TaskRunner.*taskCode= *SKGBlacklistSyncJob`（任务实际收到的参数）→ console 上做一次 JOB\_UPDATE 写入完整单元素参数串可修复粘性定义。
+
 ---
 
 ## 3. 模块职责速查
@@ -207,11 +223,14 @@ cd /job/cvbsjob/r13 && ./bosstool start jobserver  (retries 次, 每次后 ps -e
 
 ## 5. 测试
 
+测试文件已集中到 `tests/` 目录（在项目根运行，脚本自带 sys.path 引导；`test_rule_cache.py` 会回根目录读 `DEBIT_RULE*.csv`）：
+
 - `test_rule_cache.py`：离线单元测试，用 `DEBIT_RULE.csv`/`DEBIT_RULE_ACTION.csv` 模拟 DB 行（FakeDB），断言 4/5/14 组等级清单、子级剔除、无动作剔除、offset 各模式。**改 rule_cache.py 后必跑**（不需要连 DB）。
+- 其余：`test_ui_refactor.py`（16）、`test_ctos_tab.py`（18）、`test_gui_smoke.py`（4）、`test_instance_tab.py`（18）、`test_skg_tab.py`（28）、`test_exec_time_wait.py`（28）。
 - 冒烟：`python main.py` → Get Account → Initial Setup → 各 Level 模拟一遍。
 
 ```bat
-.venv\Scripts\python.exe test_rule_cache.py
+.venv\Scripts\python.exe tests\test_rule_cache.py
 ```
 
 ---
@@ -224,6 +243,7 @@ cd /job/cvbsjob/r13 && ./bosstool start jobserver  (retries 次, 每次后 ps -e
 4. **config_loader.DEFAULT_CONFIG 重复 general 段**：无害但建议重构。
 5. **旧版 `dunning_simulator_pro.py`**（50KB 单文件）已被 v4 取代，仅留参考；其 TRANSLATIONS 字典与 v4 i18n 不互通。
 6. settle_wait（默认 4s）散布在每次写库/触发之间，是为了让 jobserver 与 DB 不吃背靠背写；调小需谨慎。
+7. **triggerJob 服务端按 `|` 和 `-` 切参数**（§2.5）：所有走该 API 的自定义任务，参数值里都不能出现连字符（日期用紧凑形态）；只传一个片段时其余参数静默丢失，且坏参数会持久化到 JOB_DATA 形成粘性污染。
 
 ---
 

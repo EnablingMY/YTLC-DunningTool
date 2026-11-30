@@ -27,6 +27,7 @@ DEFAULT_CONFIG = {
         "b_state_retries": 3,
         "b_state_interval": 10,
         "post_trigger_wait": 10,
+        "action_wait": 600,
         "restore_wait": 5,
         "settle_wait": 4
     },
