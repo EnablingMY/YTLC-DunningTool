@@ -347,6 +347,26 @@ TRANSLATIONS = {
         "（动作错误检查已跳过: {error}）",
     "If the jobserver was restarted, wait ~2 min after it is up before triggering, or raise general.action_wait in config.json.":
         "如果 jobserver 刚重启过，请等它启动完成约 2 分钟后再触发；或在 config.json 中调大 general.action_wait。",
+
+    # --- Level 金额前置校验（Level 0: DUE_AMOUNT / Level 1+: V_OVERDUE_AMOUNT） ---
+    "Amount precondition check (Level 0: DUE_AMOUNT, Level 1+: V_OVERDUE_AMOUNT)...":
+        "金额前置校验（Level 0: DUE_AMOUNT，Level 1+: V_OVERDUE_AMOUNT）...",
+    "Level 0 check passed: latest closed cycle DUE_AMOUNT = {amount}":
+        "Level 0 校验通过：最近已关账 cycle 的 DUE_AMOUNT = {amount}",
+    "Level {level} check passed: V_OVERDUE_AMOUNT = {amount}":
+        "Level {level} 校验通过：V_OVERDUE_AMOUNT = {amount}",
+    "V_OVERDUE_AMOUNT is empty - no closed cycle qualifies for overdue sum.":
+        "V_OVERDUE_AMOUNT 为空 - 没有满足欠费汇总条件的已关账 cycle。",
+    "DUE_AMOUNT is empty - no closed cycle (STATE='C' and CYCLE_END_DATE < SYSDATE) has charges.":
+        "DUE_AMOUNT 为空 - 没有满足条件（STATE='C' 且 CYCLE_END_DATE < SYSDATE）的已关账 cycle 存在费用。",
+    "Current BILLING_CYCLE.DEBT_DATE = {date}. For Level 1+ the account must look overdue: ensure a closed cycle with TRUNC(DEBT_DATE) < TRUNC(SYSDATE) - (POST_PAYMENT_MONTHS-1). Run Initial Setup (sets DEBT_DATE=SYSDATE-3), or pick Level 0 first, then retry.":
+        "当前 BILLING_CYCLE.DEBT_DATE = {date}。Level 1+ 要求账户呈现欠费状态：需存在已关账 cycle 满足 TRUNC(DEBT_DATE) < TRUNC(SYSDATE) - (POST_PAYMENT_MONTHS-1)。请先运行 Initial Setup（会将 DEBT_DATE 设为 SYSDATE-3），或先跑 Level 0，然后重试。",
+    "Aborting simulation: {msg}":
+        "中止模拟：{msg}",
+    "DEBT_DATE ({date}) was later than TRUNC(SYSDATE) (Level-0 window leftover), reset to SYSDATE-3.":
+        "DEBT_DATE（{date}）晚于 TRUNC(SYSDATE)（Level-0 窗口残留），已重置为 SYSDATE-3。",
+    "DEBT_DATE ({date}) was NULL or later than TRUNC(SYSDATE), reset to SYSDATE-3 for the overdue sum.":
+        "DEBT_DATE（{date}）为空或晚于 TRUNC(SYSDATE)，已为欠费汇总重置为 SYSDATE-3。",
 }
 
 

@@ -308,6 +308,73 @@ class DatabaseManager:
             "AND ROWNUM = 1", {"acct": acct_id})
         return row is not None
 
+    # ------------------------------------------------------------------
+    # level money preconditions (DUE_AMOUNT.sql / V_OVERDUE_AMOUNT.sql,
+    # both kept verbatim in this directory)
+    # ------------------------------------------------------------------
+    def get_due_amount(self, acct_id):
+        """Level-0 precondition: charge total of the LATEST closed cycle.
+
+        Mirrors DUE_AMOUNT.sql: latest BILLING_CYCLE with STATE='C' and
+        TRUNC(CYCLE_END_DATE) < TRUNC(SYSDATE); ROWNUM is applied OUTSIDE
+        the ORDER BY sub-query so the newest cycle wins.  Returns the
+        formatted amount string, or None when no such cycle has charges.
+        """
+        row = self.query_one(
+            """
+            SELECT TO_CHAR(TO_NUMBER((NVL(SETT_CHARGE, 0) + NVL(DUE, 0) +
+                                      NVL(ADJUST_CHARGE, 0) +
+                                      NVL(WRITEOFF_CHARGE, 0)) / 10000),
+                           'FM9999999999990D00') AS DUE_AMOUNT
+              FROM (SELECT A.DUE, A.SETT_CHARGE, A.ADJUST_CHARGE,
+                           A.WRITEOFF_CHARGE
+                      FROM BILL A, BILLING_CYCLE B
+                     WHERE A.ACCT_ID = :ACCT_ID
+                       AND A.BILLING_CYCLE_ID = B.BILLING_CYCLE_ID
+                       AND B.STATE = 'C'
+                       AND TRUNC(B.CYCLE_END_DATE) < TRUNC(SYSDATE)
+                     ORDER BY B.BILLING_CYCLE_ID DESC)
+             WHERE ROWNUM = 1
+            """, {"ACCT_ID": acct_id})
+        return row[0] if row else None
+
+    def get_overdue_amount(self, acct_id):
+        """Level 1+ precondition: overdue charge pool of the account.
+
+        Mirrors V_OVERDUE_AMOUNT.sql: sums charges over closed cycles whose
+        TRUNC(DEBT_DATE) is older than the payment-term cutoff
+        ADD_MONTHS(TRUNC(SYSDATE), -1 * (POST_PAYMENT_MONTHS - 1)).
+        Aggregate query - always exactly one row; a DEBT_DATE in the
+        future (Level-0 window leftover) never qualifies, so both columns
+        come back NULL.  Returns (V_OVERDUE_AMOUNT, V_OVERDUE_CHARGE);
+        amount is None when the pool is empty.
+        """
+        row = self.query_one(
+            """
+            SELECT TO_CHAR(TO_NUMBER(SUM(NVL(A.SETT_CHARGE, 0) + NVL(A.DUE, 0) +
+                                        NVL(A.ADJUST_CHARGE, 0) +
+                                        NVL(A.WRITEOFF_CHARGE, 0)) / 10000),
+                           'FM9999999999990D00') V_OVERDUE_AMOUNT,
+                   SUM(NVL(A.SETT_CHARGE, 0) + NVL(A.DUE, 0) +
+                       NVL(A.ADJUST_CHARGE, 0) +
+                       NVL(A.WRITEOFF_CHARGE, 0)) V_OVERDUE_CHARGE
+              FROM BILL A, BILLING_CYCLE B
+             WHERE A.ACCT_ID = :ACCT_ID
+               AND A.BILLING_CYCLE_ID = B.BILLING_CYCLE_ID
+               AND B.STATE = 'C'
+               AND TRUNC(B.DEBT_DATE) <
+                   ADD_MONTHS(TRUNC(SYSDATE),
+                              -1 * (SELECT NVL(MAX(C.ATTR_VALUE), 1) - 1
+                                      FROM ACCT_ATTR_VALUE C
+                                      JOIN ATTR D
+                                        ON C.ATTR_ID = D.ATTR_ID
+                                     WHERE C.ACCT_ID = :ACCT_ID
+                                       AND D.ATTR_CODE = 'POST_PAYMENT_MONTHS'))
+            """, {"ACCT_ID": acct_id})
+        if row is None:
+            return None, None
+        return row[0], row[1]
+
     def get_latest_billing_cycle(self, acct_id):
         row = self.query_one(
             "SELECT max(BILLING_CYCLE_ID) FROM ACCT_ITEM "

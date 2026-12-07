@@ -642,6 +642,20 @@ class DunningEngine:
                 original_cycle_end_date = self.db.get_cycle_end_date(self.user_bc)
                 self._open_level0_window(level)
 
+            # -- money precondition: fail fast BEFORE any trigger ----------
+            # D_DIFF_DAYS picks the rule from the instance DUE_DATE, but the
+            # deal job consumes the money views, and those key on the very
+            # BILLING_CYCLE columns the window/prep just put in place:
+            #   Level 0  -> DUE_AMOUNT: latest cycle with STATE='C' and
+            #               CYCLE_END_DATE < SYSDATE (the window shifted it)
+            #   Level 1+ -> V_OVERDUE_AMOUNT: sum over STATE='C' cycles with
+            #               TRUNC(DEBT_DATE) past the payment-term cutoff; a
+            #               leftover future DEBT_DATE is normalised first
+            # An empty view means the deal job runs against no money
+            # (observed 2026-12-04: DEBIT_ACTION_HIS.STATE 'X'), so abort
+            # here instead of burning the full action_wait on it.
+            self._check_amount_precondition(level)
+
             inst_id, _due = self.db.get_overdue_inst(self.user_acct)
 
             # -- reset if current max rule > target rule ------------------
@@ -731,6 +745,86 @@ class DunningEngine:
             self._restore_billing_cycle(original_cycle_end_date)
 
     # ------------------------------------------------------------------
+    # money preconditions (DUE_AMOUNT.sql / V_OVERDUE_AMOUNT.sql)
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _debt_date_trunc_gt_sysdate(debt):
+        """TRUNC(DEBT_DATE) > TRUNC(SYSDATE)?  (view comparison semantics)"""
+        return debt.date() > datetime.now().date()
+
+    def _check_amount_precondition(self, level):
+        """Level money gate, run BEFORE any trigger but AFTER the window
+        preparation that makes the money views non-empty.
+
+        D_DIFF_DAYS derives the dunning level from the instance DUE_DATE,
+        so the tool can manufacture an instance/action for any level - but
+        DebitActionDealJob consumes the money views:
+          Level 0    -> DUE_AMOUNT: the LATEST cycle with STATE='C' and
+                        CYCLE_END_DATE < SYSDATE (DUE_AMOUNT.sql).  The
+                        Level-0 window already shifted CYCLE_END_DATE to
+                        SYSDATE-1; STATE='C' is asserted here.
+          Level 1+   -> V_OVERDUE_AMOUNT: sum over closed cycles with
+                        TRUNC(DEBT_DATE) past the POST_PAYMENT_MONTHS
+                        cutoff (V_OVERDUE_AMOUNT.sql).  The previous run's
+                        cleanup restores STATE from CYCLE_END_DATE (often
+                        back to 'A') and a leftover future DEBT_DATE
+                        (Level-0 window) never qualifies, so BOTH are
+                        normalised BEFORE the query: STATE forced to 'C',
+                        DEBT_DATE past-dated to SYSDATE-3.
+        Raise DunningError to fail fast instead of executing the deal
+        job with no money (DEBIT_ACTION_HIS.STATE='X').
+        """
+        t = self.tr
+        if level.seq == 0:
+            # STATE='C' is part of the DUE_AMOUNT view predicate; the window
+            # only shifted the dates, so make sure the cycle looks closed.
+            self._ensure_state_c_for_generation()
+
+            amount = self.db.get_due_amount(self.user_acct)
+            if amount is None:
+                msg = t("DUE_AMOUNT is empty - no closed cycle "
+                        "(STATE='C' and CYCLE_END_DATE < SYSDATE) has charges.")
+                self.log(t("Aborting simulation: {msg}", msg=msg))
+                raise DunningError(msg)
+            self.log(t("Level 0 check passed: latest closed cycle "
+                       "DUE_AMOUNT = {amount}", amount=amount))
+            return
+
+        # Level 1+: the V_OVERDUE_AMOUNT view predicate needs BOTH
+        # STATE='C' AND TRUNC(DEBT_DATE) < cutoff.  The previous run's
+        # spec-7 cleanup derived STATE from CYCLE_END_DATE (an end date in
+        # the future -> 'A'), so self-heal BEFORE querying: force 'C'
+        # first (mirrors the Level-0 branch), then past-date DEBT_DATE.
+        # After this an empty sum genuinely means "no overdue money",
+        # not a stale cycle state.
+        self._ensure_state_c_for_generation()
+
+        debt = self.db.get_billing_cycle_debt_date(self.user_bc)
+        if debt is None or self._debt_date_trunc_gt_sysdate(debt):
+            normalised = datetime.now() - timedelta(days=3)
+            self.db.set_billing_cycle_debt_date(self.user_bc, normalised)
+            self.log(t("DEBT_DATE ({date}) was NULL or later than "
+                       "TRUNC(SYSDATE), reset to SYSDATE-3 for the overdue sum.",
+                       date=self._fmt(debt) if debt else "NULL"))
+            self._sleep(self.settle_wait)
+
+        amount, charge = self.db.get_overdue_amount(self.user_acct)
+        if amount is None:
+            debt = self.db.get_billing_cycle_debt_date(self.user_bc)
+            msg = t("V_OVERDUE_AMOUNT is empty - no closed cycle qualifies "
+                    "for overdue sum.")
+            self.log(t("Aborting simulation: {msg}", msg=msg))
+            self.log(t("Current BILLING_CYCLE.DEBT_DATE = {date}. For Level 1+ "
+                       "the account must look overdue: ensure a closed cycle "
+                       "with TRUNC(DEBT_DATE) < TRUNC(SYSDATE) - "
+                       "(POST_PAYMENT_MONTHS-1). Run Initial Setup (sets "
+                       "DEBT_DATE=SYSDATE-3), or pick Level 0 first, then retry.",
+                       date=self._fmt(debt) if debt else "NULL"))
+            raise DunningError(msg)
+        self.log(t("Level {level} check passed: V_OVERDUE_AMOUNT = {amount}",
+                   level=level.seq, amount=amount))
+
+    # ------------------------------------------------------------------
     # cleanup (spec 7)
     # ------------------------------------------------------------------
     def _restore_billing_cycle(self, original_cycle_end_date):
@@ -754,6 +848,20 @@ class DunningEngine:
                 self.db.restore_cycle_end_date(self.user_bc, original_cycle_end_date)
                 self.log(t("Restored BILLING_CYCLE.CYCLE_END_DATE to original value"))
             self._l0_cycle_end_shifted = False
+
+            # A Level-0 run leaves DEBT_DATE in the FUTURE (its window).  Any
+            # later level derives overdue money from DEBT_DATE-qualified
+            # cycles, and a future date never qualifies - V_OVERDUE_AMOUNT
+            # would come back empty (observed 2026-12-04).  Normalise it back
+            # to SYSDATE-3 (the initial-setup value) so the account always
+            # looks overdue for the next run.
+            debt = self.db.get_billing_cycle_debt_date(self.user_bc)
+            if debt is not None and debt > datetime.now():
+                self.db.set_billing_cycle_debt_date(
+                    self.user_bc, datetime.now() - timedelta(days=3))
+                self.log(t("DEBT_DATE ({date}) was later than SYSDATE "
+                           "(Level-0 window leftover), reset to SYSDATE-3.",
+                           date=self._fmt(debt)))
 
             end_date = self.db.get_cycle_end_date(self.user_bc)
             if end_date is not None:
