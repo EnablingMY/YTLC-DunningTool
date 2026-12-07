@@ -1,6 +1,7 @@
 # ---- secrets / local runtime config ----
 config.json
 dist/
+dist.zip
 
 # ---- local backups (large zips) ----
 _backups/
