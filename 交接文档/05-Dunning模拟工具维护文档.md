@@ -156,7 +156,7 @@ worker 线程**绝不**直接调用 Tk（mainloop 未跑时会抛
 2. 实例已存在且 `MAX(DEBIT_RULE_ID) > 目标` → 内部重建（`update_debt_date=False`，不动 DEBT_DATE，只重生成实例）；
 3. 无实例 → 重建（写目标 DEBT_DATE）；
 4. 找目标动作：实例里没有 → `update_inst_due_date_and_recalc`（改实例 DUE_DATE 再触发）；还没有 → `_run_prerequisite_chain` 沿 `PARENT_RULE_ID` 上溯（被剔除的子级不在缓存，直接查 DB 继续上溯，最多 10 层），执行最近的有动作祖先的前置动作；再没有 → 全新重建实例（Level 0 额外重试一次）；
-5. 执行动作：`UPDATE debit_action SET sched_time=SYSDATE-1 WHERE debit_action_id=:id` → 触发 `DebitActionDealJob`（参数 `DEBIT_ACTION_DEAL,SP_ID=101`）；
+5. 执行动作（`_execute_action`）：**先隔离后推进** —— `_defer_unrelated_actions(rule_id)` 把账户下所有 `STATE='A'` 且规则 ≠ 当前节点的 `debit_action.sched_time` 推到 `SYSDATE+30`（防 jobserver 批处理连带执行无关节点，见 §6.3）；然后 `UPDATE debit_action SET sched_time=SYSDATE-1 WHERE debit_action_id=:id` → 触发 `DebitActionDealJob`（参数 `DEBIT_ACTION_DEAL,SP_ID=101`）；
 6. 校验：`EXEC_TIME` 非空 = 成功；为空则查 `debit_action_his.STATE`、`debit_rule_action_inst_his.ERROR_MSG`；
 7. **finally 清理（每次模拟后必跑）**：恢复 CYCLE_END_DATE（仅 Level 0 动过时）；STATE 按"恢复后 CYCLE_END_DATE > SYSDATE → 'A'，否则 'C'"重推。
 
@@ -244,6 +244,7 @@ cd /job/cvbsjob/r13 && ./bosstool start jobserver  (retries 次, 每次后 ps -e
 5. **旧版 `dunning_simulator_pro.py`**（50KB 单文件）已被 v4 取代，仅留参考；其 TRANSLATIONS 字典与 v4 i18n 不互通。
 6. settle_wait（默认 4s）散布在每次写库/触发之间，是为了让 jobserver 与 DB 不吃背靠背写；调小需谨慎。
 7. **triggerJob 服务端按 `|` 和 `-` 切参数**（§2.5）：所有走该 API 的自定义任务，参数值里都不能出现连字符（日期用紧凑形态）；只传一个片段时其余参数静默丢失，且坏参数会持久化到 JOB_DATA 形成粘性污染。
+8. **DebitActionDealJob 批处理语义**（v4.5 隔离修复，2026-12-11）：deal job 一次触发会执行账户下**所有** `STATE='A' 且 SCHED_TIME<=SYSDATE` 的动作，不区分是哪次模拟创建的。jobserver 在**每次实例重建**（含 Initial Setup 与每次模拟内部重建）时都会自动创建一条 L1 动作（sched=创建+30min）。若上一轮遗留 L1 在本轮触发 deal job 前已到期，就会被同批连带执行——即客户 300409151 报告的"执行 Termination 时也执行 Barring"。修复：`_execute_action` 触发前先 `_defer_unrelated_actions`，把规则 ≠ 当前节点的 pending 动作推迟到 `SYSDATE+30`（见 §6.3）。**规则树祖先关系不视为执行依赖**：前置链逻辑执行祖先时走独立的 `_execute_action(prereq, parent_id)`，届时以祖先为"当前节点"再隔离。
 
 ---
 
@@ -282,3 +283,102 @@ COMMIT;
 | 新增语言 | i18n.py 加字典 + gui.py 语言下拉 |
 | 新增校验项 | db_manager 加查询 → engine run_simulation 成功分支调用 → i18n 加文案 |
 | 修改打包 | build_exe.bat（hiddenimports 清单别删） |
+
+---
+
+## 9. v4.5 变更：deal-job 批量执行隔离（2026-12-11）
+
+### 9.1 背景与根因
+
+客户账户 300409151 报告：模拟 Level 9（Termination）时 Level 1（Barring）也被执行。
+完整排查（报告 `docs_gen\level9_l1_report_300409151.md` / 英文版
+`level9_l1_root_cause_report_en.md`）确认**非工具缺陷**，机制为：
+
+1. 规则树 L9(27)→L4(19)→L1(15)：L1 是 L9 的业务祖先（`DEBIT_RULE.PARENT_RULE_ID`）；
+2. **每次实例重建**（Initial Setup 与每次模拟开头）jobserver 都自动创建一条 L1
+   `debit_action`（`sched_time = 创建时间 + 30min`）——jobserver 业务逻辑，工具侧不可控；
+3. `DebitActionDealJob` 是批量执行器：一次触发执行账户下所有到期动作，
+   **不区分创建来源**。
+
+客户五步序列（L0→L1→L4→L6→L9）间隔 >30min 时，早期遗留的 L1 已到期，
+被 L9 那次 deal job 同批扫走（客户 17:46:50 同秒双执行；测试账号
+300315832 / 300316125 逐秒复现）。
+
+> 注意：Initial Setup 是"种子"来源之一，但**每次模拟自身的实例重建同样播下
+> L1 种子**。工具侧缺的是触发 deal job 前对无关到期动作的隔离。
+
+### 9.2 修复方案（2026-12-11 需求定案）
+
+执行某个节点时，把**非当前节点**的 pending 动作推迟，防止 deal job 批量连带：
+
+```
+engine._execute_action(action_id, rule_id)
+    ├─ _defer_unrelated_actions(rule_id)          # 新增：先隔离
+    │    └─ db.defer_unrelated_pending_actions(acct, inst, [rule_id], minutes=30)
+    │         SELECT 账户下 STATE='A' 且 DEBIT_RULE_ID != 当前规则的动作
+    │         UPDATE debit_action SET sched_time = SYSDATE + 30
+    ├─ db.advance_debit_action_sched_time(action_id)   # 目标动作 SYSDATE-1
+    └─ api.trigger_debit_action_deal_job()             # 批里只剩当前节点
+```
+
+**关键设计决策**：
+
+- **keep 集只含"当前节点"的 rule_id，不含祖先**。规则树祖先关系是业务层级
+  而非执行依赖——前置链（`_run_prerequisite_chain`）执行祖先时通过独立的
+  `_execute_action(prereq, parent_id)` 调用，届时以该祖先为当前节点再隔离；
+  而上一轮遗留的同祖先 pending 动作（如 L1）恰恰是本轮必须隔离的
+  "无关节点数据"。若把祖先加入 keep 集，客户场景将无法隔离
+  （离线测试 `test_ancestors_are_not_in_keep_set` 锁定此语义）。
+- **推迟发生在推进目标 sched_time 之前**：遗留动作即使还有 <30min 才到期
+  也一并推迟，防止被目标动作自身的 deal job 扫进来。
+- **未到期也推迟**（重置为 SYSDATE+30）：保证本轮批处理绝对干净；被推迟的
+  动作 30 分钟后自然到期，由环境自身的 deal job（或下一轮显式模拟）处理。
+- 推迟动作写日志（`Deferred unrelated action ... to SYSDATE+30` /
+  `Isolated N ...`），操作可审计。
+
+### 9.3 涉及文件
+
+| 文件 | 变更 |
+|------|------|
+| `dunning_tool/db_manager.py` | 新增 `defer_unrelated_pending_actions(acct, inst, keep_rule_ids, minutes=30)`：SELECT+UPDATE，UPDATE 带 `STATE='A'` 守卫 |
+| `dunning_tool/engine.py` | `_execute_action` 前插 `_defer_unrelated_actions(rule_id)`；新增日志 |
+| `dunning_tool/i18n.py` | 两条新词条（Deferred/Isolated） |
+| `tests/test_action_isolation.py` | 11 个离线测试（keep 集语义、SQL 形状、顺序、前置链豁免） |
+
+### 9.4 验证记录
+
+- 离线：`tests\test_action_isolation.py` 11/11；全量回归 142/142（131+11）。
+- 实测一（2026-12-11，300316536）：L9 运行日志出现
+  `Deferred unrelated action 110784001 (rule 15) to SYSDATE+30 ... Isolated 1`；
+  L9 执行（10:59:22, HIS=S）时同秒创建的 L1 **未执行**（exec=None，
+  sched 推迟 30 分钟）——修复前该场景 L1 会被同批执行（对照 2026-12-10
+  同账号同步骤实测）。
+- 实测二（遗留 L1 到期后重跑 L9，完整复刻客户场景）：同日 12:01 复测，
+  到期 L1 被推迟未执行、仅 L9 执行（结果见 `debug_probes\_level9_300316536_20261211_120*.log`）。
+
+### 9.5 对使用者的行为变化
+
+- 修复后：模拟任意等级 N，只有等级 N 的动作会被执行；其它等级的 pending
+  动作被推迟 30 分钟。
+- 多等级连续模拟不再需要刻意等待 30 分钟间隔（遗留动作自动隔离）。
+- 需要验证"连带执行"行为本身时（如复现客户问题），可用
+  `tools\test_sequence_repro.py` 并临时回退快照
+  `_backups\DunningTool_v4_pre-l1-defer_*.zip`。
+
+### 9.6 后续同类反馈（2026-12-14，"L6 也看到 suspension"）
+
+第二例使用者反馈（log_1211.txt，账户 1250481710/300409246）："At level 6
+blacklist I also see suspension"。排查结论（完整报告
+`docs_gen\l6_suspension_report_1250481710.md`）：
+
+1. 该日志由 **pre-v4.5 版本**产出（全篇零 `Deferred/Isolated` 行）；
+2. DB 实查原账户 16:41:50-54 一个 deal job 批次同秒扫走 6×L1+L4+L6——与
+   300409151 案完全同源；
+3. "看到 suspension"需拆成两部分答复：L6 前置链执行 L4 是**设计内**（规则树
+   23→21→[86]→19，日志有 `Detected prerequisite rule Rule 19`）；遗留动作被
+   同批扫走才是缺陷，v4.5 已修复；
+4. 当前版本同场景实测（1250481127）：8 条到期 L1 全部被隔离，L6 窗口仅
+   19(X)+23(S)。复现工具 `tools\repro_l6_sweep.py`（Phase A=用户序列取证、
+   Phase B=到期遗留+L6 扫走测试）。
+5. 该反馈账号 L7 失败（实例重建超时）属账号侧状态问题（12-01 真实停机/Exit
+   分支历史），与工具无关，建议换干净账号。

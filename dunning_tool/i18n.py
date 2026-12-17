@@ -169,6 +169,10 @@ TRANSLATIONS = {
     "No action found for rule ID = {rule}.": "未匹配到规则 ID = {rule} 的动作。",
     "Advanced sched_time for debit_action (action_id={action})":
         "已推进计划时间 debit_action.sched_time (action_id={action})",
+    "Deferred unrelated action {action} (rule {rule}) to SYSDATE+30 to isolate this run (was due {sched}).":
+        "已将无关动作 {action} (规则 {rule}) 推迟至 SYSDATE+30 以隔离本次运行 (原到期时间 {sched})。",
+    "Isolated {n} unrelated pending action(s) for this run.":
+        "已隔离 {n} 个与本次运行无关的待执行动作。",
     "EXEC_TIME generated: {time}": "EXEC_TIME 已生成: {time}",
     "EXEC_TIME is still NULL.": "EXEC_TIME 依然为空。",
     "Updated instance {inst} DUE_DATE to {date}": "已更新实例 {inst} 的 DUE_DATE 为 {date}",

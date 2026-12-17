@@ -485,6 +485,48 @@ class DatabaseManager:
             "UPDATE debit_action SET sched_time = SYSDATE - 1 "
             "WHERE debit_action_id = :act", {"act": action_id})
 
+    def defer_unrelated_pending_actions(self, acct_id, inst_id,
+                                         keep_rule_ids, minutes=30):
+        """Isolate a deal-job batch to the actions of ONE target rule chain.
+
+        DebitActionDealJob batch-executes every STATE='A' action of the
+        account whose SCHED_TIME <= SYSDATE, regardless of which run
+        created it.  Before the tool triggers the deal job for a target
+        level, this pushes the sched_time of all OTHER pending actions
+        (rule not in keep_rule_ids) of the account to SYSDATE + :minutes,
+        so the batch only ever contains the actions of the level being
+        simulated (and its prerequisite chain).
+
+        Returns the list of (debit_action_id, debit_rule_id, old_sched)
+        rows that were deferred - empty when nothing was in the way.
+        """
+        keep = sorted({int(r) for r in keep_rule_ids if r is not None})
+        keep_csv = ",".join(str(k) for k in keep) or "-1"
+        rows = self.query_all(
+            """
+            SELECT da.DEBIT_ACTION_ID, dra.DEBIT_RULE_ID, da.SCHED_TIME
+              FROM debit_action da
+              JOIN debit_acct_overdue_rela_action dra
+                   ON dra.DEBIT_ACTION_ID = da.DEBIT_ACTION_ID
+              JOIN debit_acct_overdue_inst di ON di.INST_ID = dra.INST_ID
+             WHERE di.ACCT_ID = :acct
+               AND da.STATE = 'A'
+               AND dra.DEBIT_RULE_ID NOT IN (%s)
+             ORDER BY da.DEBIT_ACTION_ID
+            """ % keep_csv,
+            {"acct": acct_id})
+        deferred = []
+        if rows:
+            self.execute(
+                """
+                UPDATE debit_action SET sched_time = SYSDATE + :mins
+                 WHERE debit_action_id IN (%s)
+                   AND STATE = 'A'
+                """ % ",".join(str(r[0]) for r in rows),
+                {"mins": minutes})
+            deferred = [(r[0], r[1], r[2]) for r in rows]
+        return deferred
+
     def get_exec_time(self, inst_id):
         row = self.query_one(
             "SELECT T.EXEC_TIME FROM debit_acct_overdue_rela_action T "

@@ -1,6 +1,6 @@
 # Dunning Simulation Tool v4
 
-Standalone GUI tool for telecom billing system **test environments** that
+Standalone GUI tool for telecom billing system **preprod environment** that
 simulates dunning (collections) levels for a subscriber account by driving the
 backend jobs the same way production does - just faster.
 
@@ -13,7 +13,7 @@ The tool:
 5. verifies the expected rule action and `EXEC_TIME`,
 6. restores `BILLING_CYCLE` dates afterwards.
 
-> **Test environment only.** `CONFIG_ITEM_PARAM` is intentionally *not*
+> **Preprod environment only.** `CONFIG_ITEM_PARAM` is intentionally *not*
 > restored after a simulation.
 
 ---
@@ -51,7 +51,7 @@ dunning_tool/
             imei_tab.py     #     TAB1 IMEI Blacklist / Whitelist
             ctos_tab.py     #     TAB2 CTOS Blacklist / Whitelist
 
-tests/                      # regression suite (run each file from the repo root)
+tests/                      # regression suite (python -m unittest discover -s tests)
     test_ui_refactor.py     #   unit tests: IMEI validation, SQL builders, i18n
     test_ctos_tab.py        #   unit tests: TAB2 service + ResultTable + smoke
     test_gui_smoke.py       #   GUI smoke tests (mocked DB, real Tk)
@@ -59,8 +59,10 @@ tests/                      # regression suite (run each file from the repo root
     test_skg_tab.py         #   unit tests: TAB3 SKG blacklist + sync job trigger
     test_exec_time_wait.py  #   unit tests: engine EXEC_TIME wait loop
     test_rule_cache.py      #   offline validation of RuleCache vs DEBIT_RULE*.csv
+    test_amount_precondition.py  #   unit tests: DUE_AMOUNT / V_OVERDUE_AMOUNT money gate
+    test_action_isolation.py     #   unit tests: deal-job batch isolation (v4.5)
 
-DEBIT_RULE.csv / DEBIT_RULE_ACTION.csv   # rule table exports (test data source)
+DEBIT_RULE.csv / DEBIT_RULE_ACTION.csv   # rule table exports (preprod rule snapshots)
 
 tools/                      # standalone ops utilities
     check_cn_conn.py/.bat   #   CN->MY three-channel connectivity self-check

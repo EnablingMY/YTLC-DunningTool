@@ -352,6 +352,11 @@ def main():
         def get_cycle_end_date(self, bc):
             return self.cycle_end
 
+        def get_due_amount(self, acct):
+            # v4.5 money gate (engine._check_amount_precondition):
+            # non-None amount -> the L0 gate passes silently.
+            return 12.34
+
         # -- writes
         def set_billing_cycle_state(self, bc, st):
             self.state = st

@@ -465,11 +465,53 @@ class DunningEngine:
         self.api.trigger_debit_action_job()
         self._sleep(self.poll_interval)
 
+    def _defer_unrelated_actions(self, target_rule_id):
+        """Batch isolation for DebitActionDealJob (fix for the L9-sweeps-L1
+        issue, 2026-12-11).
+
+        DebitActionDealJob batch-executes EVERY due action of the account,
+        so a leftover action from an earlier run (e.g. the Level-1 action
+        the jobserver auto-creates at +30 min on every instance rebuild)
+        would be executed together with the target level - the exact
+        behaviour the customer reported for 300409151.
+
+        Push every pending action of the account whose rule is NOT the
+        rule currently being executed to SYSDATE+30, so the batch only
+        ever contains the current node's action.
+
+        Only the CURRENT rule is kept, NOT its ancestors: rule-tree
+        ancestry is not an execution dependency - the prerequisite chain
+        logic executes an ancestor through its own _execute_action call
+        (with that ancestor as the current rule), and a leftover
+        ancestor action from an earlier run is precisely the unrelated
+        data this isolation must defer.  The target's own sched_time
+        advance (SYSDATE-1, issued right after this) overrides any
+        previous defer of the same action.
+        """
+        t = self.tr
+        deferred = self.db.defer_unrelated_pending_actions(
+            self.user_acct, self.inst_id, [int(target_rule_id)], minutes=30)
+        for action_id, rule, old_sched in deferred:
+            self.log(t(
+                "Deferred unrelated action {action} (rule {rule}) to "
+                "SYSDATE+30 to isolate this run (was due {sched}).",
+                action=action_id, rule=rule,
+                sched=self._fmt(old_sched) if old_sched else "NULL"))
+        if deferred:
+            self.log(t("Isolated {n} unrelated pending action(s) for this run.",
+                       n=len(deferred)))
+            self._sleep(self.settle_wait)
+        return deferred
+
     def _execute_action(self, action_id, rule_id):
-        """sched_time = SYSDATE-1 then DebitActionDealJob."""
+        """Isolate the batch, sched_time = SYSDATE-1, then DebitActionDealJob."""
         t = self.tr
         self.log(t("Preparing to execute action (ACTION_ID: {action}, RULE_ID: {rule})...",
                    action=action_id, rule=rule_id))
+        # defer BEFORE advancing the target: even a not-yet-due leftover
+        # (e.g. created seconds ago, due in <30 min) must not enter the
+        # batch through the target's own deal-job run
+        self._defer_unrelated_actions(rule_id)
         self.db.advance_debit_action_sched_time(action_id)
         self.log(t("Advanced sched_time for debit_action (action_id={action})",
                    action=action_id))
